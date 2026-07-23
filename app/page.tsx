@@ -7,6 +7,7 @@ type Move = "rock" | "paper" | "scissors";
 type GameState = "idle" | "camera-starting" | "countdown" | "awaiting-gesture" | "resolving" | "win" | "lose" | "tie" | "camera-error";
 type FeedbackTone = "neutral" | "good" | "warning";
 type LiveRead = { candidate: Move | null; confidence: number; stability: number; message: string; tone: FeedbackTone };
+type Point3D = { x: number; y: number; z: number };
 
 const MOVES: Record<Move, { label: string; icon: string; color: string }> = {
   rock: { label: "Rock", icon: "✊", color: "#ff6b4a" },
@@ -24,10 +25,44 @@ function winner(player: Move, computer: Move): "win" | "lose" | "tie" {
   if ((player === "rock" && computer === "scissors") || (player === "paper" && computer === "rock") || (player === "scissors" && computer === "paper")) return "win";
   return "lose";
 }
+function distance(a: Point3D, b: Point3D) { return Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z); }
+function jointAngle(a: Point3D, b: Point3D, c: Point3D) {
+  const first = { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z };
+  const second = { x: c.x - b.x, y: c.y - b.y, z: c.z - b.z };
+  const length = Math.hypot(first.x, first.y, first.z) * Math.hypot(second.x, second.y, second.z);
+  if (!length) return 0;
+  const cosine = Math.max(-1, Math.min(1, (first.x * second.x + first.y * second.y + first.z * second.z) / length));
+  return Math.acos(cosine) * (180 / Math.PI);
+}
+function isStraightFinger(hand: Point3D[], mcp: number, pip: number, dip: number, tip: number) {
+  const pipAngle = jointAngle(hand[mcp], hand[pip], hand[dip]);
+  const dipAngle = jointAngle(hand[pip], hand[dip], hand[tip]);
+  const pathLength = distance(hand[mcp], hand[pip]) + distance(hand[pip], hand[dip]) + distance(hand[dip], hand[tip]);
+  return pipAngle > 150 && dipAngle > 145 && distance(hand[mcp], hand[tip]) / pathLength > 0.78;
+}
+function classifyByJointAngles(hand: Point3D[] | undefined): { move: Move; confidence: number } | null {
+  if (!hand || hand.length < 21) return null;
+  const fingers = [
+    isStraightFinger(hand, 5, 6, 7, 8),
+    isStraightFinger(hand, 9, 10, 11, 12),
+    isStraightFinger(hand, 13, 14, 15, 16),
+    isStraightFinger(hand, 17, 18, 19, 20),
+  ];
+  const straightCount = fingers.filter(Boolean).length;
+  if (!fingers[0] && !fingers[1] && !fingers[2] && !fingers[3]) return { move: "rock", confidence: 0.84 };
+  if (fingers[0] && fingers[1] && !fingers[2] && !fingers[3]) return { move: "scissors", confidence: 0.88 };
+  if (straightCount >= 3) return { move: "paper", confidence: straightCount === 4 ? 0.9 : 0.72 };
+  return null;
+}
 function readGesture(result: GestureRecognizerResult): { move: Move | null; confidence: number; handSeen: boolean } {
   const gesture = result.gestures?.[0]?.[0];
   const moveByGesture: Record<string, Move> = { Closed_Fist: "rock", Open_Palm: "paper", Victory: "scissors" };
-  return { move: gesture ? moveByGesture[gesture.categoryName] ?? null : null, confidence: gesture?.score ?? 0, handSeen: Boolean(result.landmarks?.[0]) };
+  const trainedMove = gesture ? moveByGesture[gesture.categoryName] ?? null : null;
+  const trainedConfidence = gesture?.score ?? 0;
+  const geometry = classifyByJointAngles(result.worldLandmarks?.[0]);
+  if (trainedMove && trainedConfidence >= 0.72) return { move: trainedMove, confidence: trainedConfidence, handSeen: Boolean(result.landmarks?.[0]) };
+  if (geometry) return { move: geometry.move, confidence: geometry.confidence, handSeen: true };
+  return { move: trainedMove, confidence: trainedConfidence, handSeen: Boolean(result.landmarks?.[0]) };
 }
 
 export default function Home() {
@@ -174,6 +209,6 @@ export default function Home() {
 
 function LiveCapture({ read, count, waiting }: { read: LiveRead; count: number; waiting: boolean }) {
   const move = read.candidate;
-  return <div className="capture-stage"><span className="result-kicker">{waiting ? "LIVE HAND CHECK" : "COUNTDOWN"}</span><div className={`capture-orb ${read.tone}`} style={{ "--progress": `${Math.round(read.stability * 100)}%` } as React.CSSProperties}>{move ? MOVES[move].icon : waiting ? "⌁" : count}</div><h2>{waiting ? read.message : "Get your sign ready"}</h2><p>{waiting ? move ? "Keep it steady for a moment." : "We&apos;ll keep looking — no need to restart." : "We only lock in after SHOOT!"}</p>{waiting && <><div className="confidence-meter" aria-label={`${Math.round(read.stability * 100)} percent stable`}><span style={{ width: `${Math.round(read.stability * 100)}%` }} /></div><span className="choose-instead">Or choose a move below ↓</span></>}</div>;
+  return <div className="capture-stage"><span className="result-kicker">{waiting ? "LIVE HAND CHECK" : "COUNTDOWN"}</span><div className={`capture-orb ${read.tone}`} style={{ "--progress": `${Math.round(read.stability * 100)}%` } as React.CSSProperties}>{move ? MOVES[move].icon : waiting ? "⌁" : count}</div><h2>{waiting ? read.message : "Get your sign ready"}</h2><p>{waiting ? move ? "Keep it steady for a moment." : "We'll keep looking — no need to restart." : "We only lock in after SHOOT!"}</p>{waiting && <><div className="confidence-meter" aria-label={`${Math.round(read.stability * 100)} percent stable`}><span style={{ width: `${Math.round(read.stability * 100)}%` }} /></div><span className="choose-instead">Or choose a move below ↓</span></>}</div>;
 }
 function MoveDisplay({ move, label }: { move: Move | null; label: string }) { return <div className="move-display"><span className="score-label">{label}</span><div className="move-orb" style={{ borderColor: move ? MOVES[move].color : "#34323b" }}>{move ? MOVES[move].icon : "?"}</div><span>{move ? MOVES[move].label : "Waiting"}</span></div>; }
